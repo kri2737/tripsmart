@@ -5,6 +5,7 @@ const Trip = require('../models/Trip');
 const env = require('../config/env');
 const { httpClient } = require('../utils/httpClient');
 const { getTripResources } = require('../services/placesService');
+const { PHOTO_REF_REGEX, sanitizePlaces } = require('../utils/sanitizePlace');
 
 const openai = new OpenAI({
   apiKey: env.GROQ_API_KEY,
@@ -44,12 +45,15 @@ function formatItineraryMarkdown(structuredDays, totalActivityCost, totalTripCos
 }
 
 exports.proxyPhoto = async (req, res) => {
-  try {
-    const { ref } = req.params;
-    if (!ref || !/^[A-Za-z0-9_-]{10,500}$/.test(ref)) {
-      return res.status(400).json({ message: 'Invalid photo reference' });
-    }
+  const { ref } = req.params;
+  if (!PHOTO_REF_REGEX.test(ref || '')) {
+    return res.status(400).json({ message: 'Invalid photo reference' });
+  }
+  if (!env.GOOGLE_API_KEY) {
+    return res.status(404).json({ message: 'Image unavailable' });
+  }
 
+  try {
     const googleRes = await httpClient.get('https://maps.googleapis.com/maps/api/place/photo', {
       params: {
         maxwidth: 400,
@@ -59,10 +63,18 @@ exports.proxyPhoto = async (req, res) => {
       responseType: 'stream'
     });
 
-    res.setHeader('Content-Type', googleRes.headers['content-type'] || 'image/jpeg');
+    const contentType = googleRes.headers['content-type'] || '';
+    if (!contentType.startsWith('image/')) {
+      googleRes.data.destroy();
+      return res.status(502).json({ message: 'Unable to load image' });
+    }
+
+    res.setHeader('Content-Type', contentType);
     res.setHeader('Cache-Control', 'public, max-age=86400');
-    googleRes.data.pipe(res);
+    googleRes.data.on('error', () => res.destroy());
+    return googleRes.data.pipe(res);
   } catch (error) {
+    // Log the message only: the full axios error carries the request URL, which includes the key.
     console.error('PHOTO PROXY ERROR:', error.message);
     return res.status(502).json({ message: 'Unable to load image' });
   }
@@ -198,13 +210,13 @@ exports.saveTrip = async (req, res) => {
       days,
       budget,
       people,
-      hotels,
-      restaurants,
+      hotels: sanitizePlaces(hotels),
+      restaurants: sanitizePlaces(restaurants),
       itinerary
     });
     return res.status(201).json({
       message: 'Trip saved successfully',
-      trip
+      trip: { ...trip.toObject(), hotels: sanitizePlaces(trip.hotels), restaurants: sanitizePlaces(trip.restaurants) }
     });
   } catch (error) {
     console.error('SAVE TRIP ERROR:', error);
@@ -214,7 +226,14 @@ exports.saveTrip = async (req, res) => {
 
 exports.getSavedTrips = async (req, res) => {
   try {
-    const trips = await Trip.find({ userId: req.userId }).sort({ createdAt: -1 });
+    const rawTrips = await Trip.find({ userId: req.userId }).sort({ createdAt: -1 }).lean();
+    // Trips saved before the key-leak fix still hold `image` URLs containing the Google key
+    // in MongoDB; never return those fields to the client.
+    const trips = rawTrips.map((t) => ({
+      ...t,
+      hotels: sanitizePlaces(t.hotels),
+      restaurants: sanitizePlaces(t.restaurants)
+    }));
     return res.status(200).json({
       count: trips.length,
       trips

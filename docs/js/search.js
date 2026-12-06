@@ -9,7 +9,7 @@ function resolvePhotoUrl(item) {
   if (item.photoReference) {
     return `${window.API_BASE_URL}/api/photos/${encodeURIComponent(item.photoReference)}`;
   }
-  return item.image || '';
+  return '';
 }
 
 document.getElementById('search').addEventListener('submit', async function (e) {
