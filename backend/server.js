@@ -1,4 +1,5 @@
 require('dotenv').config();
+const env = require('./config/env');
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
@@ -70,12 +71,11 @@ app.use((err, req, res, next) => {
 });
 
 mongoose
-  .connect(process.env.MONGO_URI)
+  .connect(env.MONGO_URI)
   .then(() => {
     console.log('MongoDB Connected');
-    const PORT = process.env.PORT || 8000;
-    app.listen(PORT, () => {
-      console.log(`Server running on port ${PORT}`);
+    app.listen(env.PORT, () => {
+      console.log(`Server running on port ${env.PORT}`);
     });
   })
   .catch((err) => {
