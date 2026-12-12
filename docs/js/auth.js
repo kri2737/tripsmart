@@ -1,60 +1,44 @@
-if (document.getElementById('loginForm')) {
-    document.getElementById('loginForm').addEventListener('submit', async function(e) {
-      e.preventDefault();
-      const email = document.getElementById('email').value;
-      const password = document.getElementById('password').value;
-  
-      document.getElementById('message').innerHTML = '<div class="spinner"></div>';
-  
-      try {
-        const response = await fetch(`${window.API_BASE_URL}/api/auth/login`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ email, password })
-        });
-        const data = await response.json();
-        if (response.ok) {
-          document.getElementById('message').textContent = 'Login successful!';
-          localStorage.setItem('token', data.token);
-          window.location.href = 'search.html';
-        } else {
-          document.getElementById('message').textContent = data.message;
-        }
-      } catch (error) {
-        document.getElementById('message').textContent = 'Something went wrong';
-      }
-    });
-  }
-  
-  if (document.getElementById('signUpForm')) {
-    document.getElementById('signUpForm').addEventListener('submit', async function(e) {
-      e.preventDefault();
-      const name = document.getElementById('name').value;
-      const email = document.getElementById('email').value;
-      const password = document.getElementById('password').value;
-  
-      document.getElementById('message').innerHTML = '<div class="spinner"></div>';
-  
-      try {
-        const response = await fetch(`${window.API_BASE_URL}/api/auth/register`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ name, email, password })
-        });
-        const data = await response.json();
-        if (response.ok) {
-          document.getElementById('message').textContent = 'Registration successful!';
-          localStorage.setItem('token', data.token);
-          window.location.href = 'search.html';
-        } else {
-          document.getElementById('message').textContent = data.message;
-        }
-      } catch (error) {
-        document.getElementById('message').textContent = 'Something went wrong';
-      }
-    });
-  }
+const messageEl = document.getElementById('message');
+
+function wireAuthForm(formId, path, buildBody, successMessage) {
+  const form = document.getElementById(formId);
+  if (!form) return;
+
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    window.ui.showSpinner(messageEl);
+
+    try {
+      const data = await window.api.fetch(path, { method: 'POST', body: buildBody(), auth: false });
+      window.api.setToken(data.token);
+      messageEl.textContent = successMessage;
+      window.location.href = 'search.html';
+    } catch (error) {
+      messageEl.textContent = error.message;
+      button.disabled = false;
+    }
+  });
+}
+
+wireAuthForm(
+  'loginForm',
+  '/api/auth/login',
+  () => ({
+    email: document.getElementById('email').value,
+    password: document.getElementById('password').value
+  }),
+  'Login successful!'
+);
+
+wireAuthForm(
+  'signUpForm',
+  '/api/auth/register',
+  () => ({
+    name: document.getElementById('name').value,
+    email: document.getElementById('email').value,
+    password: document.getElementById('password').value
+  }),
+  'Registration successful!'
+);

@@ -40,6 +40,78 @@ const aiVenuesSchema = z.object({
   ).min(1)
 });
 
+
+async function validateDestination(destination) {
+  const cleanDestination = String(destination || '').trim();
+
+  if (!cleanDestination) {
+    return { valid: false };
+  }
+
+  function normalizePlaceName(value) {
+    return String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  try {
+    const res = await fetchWithRetry(
+      {
+        method: 'GET',
+        url: 'https://nominatim.openstreetmap.org/search',
+        params: {
+          q: cleanDestination,
+          format: 'json',
+          addressdetails: 1,
+          limit: 5
+        },
+        timeout: 5000
+      },
+      1
+    );
+
+    const results = res.data;
+
+    if (!Array.isArray(results) || results.length === 0) {
+      return { valid: false };
+    }
+
+    const enteredName = normalizePlaceName(cleanDestination);
+
+    const exactMatch = results.some((item) => {
+      const officialName = normalizePlaceName(item.name);
+      const firstDisplayName = normalizePlaceName(
+        item.display_name?.split(',')[0]
+      );
+      const fullDisplayName = normalizePlaceName(item.display_name);
+
+      return (
+        enteredName === officialName ||
+        enteredName === firstDisplayName ||
+        enteredName === fullDisplayName
+      );
+    });
+
+    if (!exactMatch) {
+      return { valid: false };
+    }
+
+    return {
+      valid: true,
+      displayName: results[0].display_name
+    };
+
+  } catch (error) {
+    console.error('DESTINATION VALIDATION ERROR:', error.message);
+
+    throw new Error('Destination validation service is temporarily unavailable.');
+  }
+}
+
+
 async function fetchGooglePlaces(query, type) {
   if (!env.GOOGLE_API_KEY) return null;
 
@@ -197,6 +269,13 @@ async function fetchDestinationImage(destination) {
 }
 
 async function getTripResources(destination) {
+  const validation = await validateDestination(destination);
+
+  if (!validation.valid) {
+    const error = new Error('Destination not recognised. Please enter a valid city, town, or country.');
+    error.statusCode = 400;
+    throw error;
+  }
   const [googleHotels, googleRestaurants, destinationImage] = await Promise.all([
     fetchGooglePlaces(`hotels in ${destination}`, 'hotel'),
     fetchGooglePlaces(`restaurants in ${destination}`, 'restaurant'),

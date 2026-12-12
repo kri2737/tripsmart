@@ -234,3 +234,20 @@ h2 {
     100% { transform: rotate(360deg); }
   }
 
+.tripHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.tripHeader h3 {
+  margin: 0;
+}
+
+.tripDate {
+  font-size: 12px;
+  color: #888;
+  white-space: nowrap;
+  text-align: right;
+}

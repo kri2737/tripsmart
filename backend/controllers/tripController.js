@@ -16,11 +16,16 @@ const openai = new OpenAI({
 
 const MEALS_PER_DAY = 3;
 
+
 const activitySchema = z.object({
   timeOfDay: z.enum(['Morning', 'Afternoon', 'Evening']),
-  description: z.string().min(1).max(300),
-  estimatedCost: z.coerce.number().min(0).max(1_000_000)
+  description: z.string().trim().min(1).max(300).refine(
+    (value) => value.split(/\s+/).length <= 25,
+    'Activity description must not exceed 25 words.'
+  ),
+  estimatedCost: z.coerce.number().int().min(0).max(1_000_000)
 });
+
 
 const aiItinerarySchema = z.object({
   days: z
@@ -33,15 +38,16 @@ const aiItinerarySchema = z.object({
     .min(1)
 });
 
-function formatItineraryMarkdown(structuredDays, totalActivityCost, totalTripCost) {
+function formatItineraryMarkdown(structuredDays, totalActivityCost) {
   const dayBlocks = structuredDays.map((d) => {
     const lines = d.activities.map(
       (a) => `- ${a.timeOfDay}: ${a.description} - Approx cost: Rs.${Math.round(a.estimatedCost)}`
     );
+
     return `**Day ${d.day}**\n${lines.join('\n')}`;
   });
 
-  return `${dayBlocks.join('\n\n')}\n\n**Total Activity Cost: Rs.${Math.round(totalActivityCost)}**\n**Total Trip Cost (Hotel + Food + Activities): Rs.${Math.round(totalTripCost)}**`;
+  return `${dayBlocks.join('\n\n')}\n\n**Estimated Activity Cost: Rs.${Math.round(totalActivityCost)}**`;
 }
 
 exports.proxyPhoto = async (req, res) => {
@@ -80,50 +86,22 @@ exports.proxyPhoto = async (req, res) => {
   }
 };
 
+// SearchTrip
 exports.searchTrip = async (req, res) => {
   const startTime = Date.now();
+
   try {
     const { destination, days, budget, people } = req.body;
+
     const numDays = Number(days);
     const numPeople = Number(people);
     const numBudget = Number(budget);
-    const roomsRequired = Math.max(1, Math.ceil(numPeople / 2));
 
-    const { hotels, restaurants, destinationImage } = await getTripResources(destination);
+    const { hotels, restaurants, destinationImage } =
+      await getTripResources(destination);
 
-    const lodgingAndFoodCeiling = numBudget * 0.7;
-
-    const calcHotelCost = (h) => (h ? h.estimatedPerNight * roomsRequired * numDays : 0);
-    const calcFoodCost = (r) => (r ? r.estimatedPerMeal * MEALS_PER_DAY * numDays * numPeople : 0);
-
-    const hotelsByRating = [...hotels].sort((a, b) => (b.rating || 0) - (a.rating || 0));
-    const restaurantsByRating = [...restaurants].sort((a, b) => (b.rating || 0) - (a.rating || 0));
-
-    let chosenHotel = hotelsByRating[0] || null;
-    let chosenRestaurant = restaurantsByRating[0] || null;
-
-    if (calcHotelCost(chosenHotel) + calcFoodCost(chosenRestaurant) > lodgingAndFoodCeiling) {
-      const affordableHotels = hotelsByRating.filter(
-        (h) => calcHotelCost(h) <= lodgingAndFoodCeiling * 0.5
-      );
-      const affordableRestaurants = restaurantsByRating.filter(
-        (r) => calcFoodCost(r) <= lodgingAndFoodCeiling * 0.5
-      );
-
-      chosenHotel =
-        affordableHotels[0] ||
-        [...hotels].sort((a, b) => a.estimatedPerNight - b.estimatedPerNight)[0] ||
-        null;
-      chosenRestaurant =
-        affordableRestaurants[0] ||
-        [...restaurants].sort((a, b) => a.estimatedPerMeal - b.estimatedPerMeal)[0] ||
-        null;
-    }
-
-    const hotelCost = calcHotelCost(chosenHotel);
-    const foodCost = calcFoodCost(chosenRestaurant);
-    const committedCost = hotelCost + foodCost;
-    const activityBudget = Math.max(numBudget - committedCost, 0);
+    // The itinerary is generated independently of hotel and restaurant choices.
+    const activityBudget = numBudget;
 
     const completion = await openai.chat.completions.create({
       model: 'openai/gpt-oss-120b',
@@ -133,15 +111,28 @@ exports.searchTrip = async (req, res) => {
         {
           role: 'system',
           content:
-            'You are a travel itinerary planner. Output strictly valid JSON matching this exact schema: {"days":[{"day":1,"activities":[{"timeOfDay":"Morning","description":"...","estimatedCost":500},{"timeOfDay":"Afternoon","description":"...","estimatedCost":600},{"timeOfDay":"Evening","description":"...","estimatedCost":700}]}]}. Keep each description concise (max 15 words). Do not include markdown or extra keys.'
+            'You are a professional travel itinerary planner. Create practical, realistic and destination-specific travel itineraries. Follow these rules strictly: ' +
+            '1. Return exactly the number of days requested, numbered consecutively starting from Day 1. ' +
+            '2. Include exactly three activities per day: Morning, Afternoon and Evening, in that order. ' +
+            '3. Recommend well-known attractions, landmarks, cultural experiences and activities genuinely associated with the destination. ' +
+            '4. Do not recommend or mention any specific hotel or restaurant business. ' +
+            '5. Avoid repeating the same attraction or activity across different days. ' +
+            '6. Arrange activities in a sensible order, considering approximate geographical proximity and realistic travel time. ' +
+            '7. Keep schedules practical. Do not overload a day with distant attractions. ' +
+            '8. Respect the supplied activity budget. The sum of all estimatedCost values must not exceed the activity budget. ' +
+            '9. estimatedCost must be a non-negative integer in Indian Rupees for the entire group, not per person. ' +
+            '10. Keep each activity description concise, with a maximum of 25 words. ' +
+            '11. Do not claim that prices, opening hours or availability are verified live. ' +
+            '12. Output strictly valid JSON matching this exact schema: {"days":[{"day":1,"activities":[{"timeOfDay":"Morning","description":"...","estimatedCost":500},{"timeOfDay":"Afternoon","description":"...","estimatedCost":600},{"timeOfDay":"Evening","description":"...","estimatedCost":700}]}]}. ' +
+            'Do not include markdown, explanations or extra keys.'
         },
         {
           role: 'user',
           content: `Plan a ${numDays}-day itinerary for ${destination} for ${numPeople} people.
-Hotel: "${chosenHotel?.name || 'Local Boutique Hotel'}" (${roomsRequired} room(s), Rs.${hotelCost} total).
-Primary Restaurant: "${chosenRestaurant?.name || 'Local Cuisine Spot'}" (Rs.${foodCost} total for meals).
-Remaining activity budget across all ${numDays} days: Rs.${activityBudget}.
-Keep the sum of all activity estimatedCost values close to but <= Rs.${activityBudget}. Mention the hotel and restaurant naturally in the schedule.`
+Activity budget for the entire group: Rs.${activityBudget}.
+Include only attractions, sightseeing and activities.
+Do not include hotels, restaurants or accommodation recommendations.
+Keep the sum of all activity estimatedCost values within Rs.${activityBudget}.`
         }
       ]
     });
@@ -149,81 +140,204 @@ Keep the sum of all activity estimatedCost values close to but <= Rs.${activityB
     const rawJson = JSON.parse(completion.choices[0].message.content);
     const validatedItinerary = aiItinerarySchema.parse(rawJson);
 
+    if (validatedItinerary.days.length !== numDays) {
+      throw new Error('AI returned an incorrect number of itinerary days.');
+    }
+
+    const dayNumbers = validatedItinerary.days.map((day) => day.day);
+
+    const expectedDayNumbers = Array.from(
+      { length: numDays },
+      (_, index) => index + 1
+    );
+
+    if (JSON.stringify(dayNumbers) !== JSON.stringify(expectedDayNumbers)) {
+      throw new Error('AI returned invalid itinerary day numbers.');
+    }
+
     const computedActivityCost = validatedItinerary.days.reduce(
-      (sum, d) => sum + d.activities.reduce((daySum, act) => daySum + act.estimatedCost, 0),
+      (sum, d) =>
+        sum + d.activities.reduce(
+          (daySum, act) => daySum + act.estimatedCost,
+          0
+        ),
       0
     );
-    const totalTripCost = committedCost + computedActivityCost;
-    const remainingBudget = numBudget - totalTripCost;
-    const isOverBudget = totalTripCost > numBudget;
+
+    if (computedActivityCost > activityBudget) {
+      throw new Error('AI generated activities exceeding the available budget.');
+    }
+
+    const remainingBudget = numBudget - computedActivityCost;
 
     const itinerary = formatItineraryMarkdown(
       validatedItinerary.days,
-      computedActivityCost,
-      totalTripCost
+      computedActivityCost
     );
 
     const latencyMs = Date.now() - startTime;
 
     return res.status(200).json({
       destination,
+      searchedAt: new Date(startTime),
       days: numDays,
       people: numPeople,
-      roomsRequired,
       budget: numBudget,
       hotels,
       restaurants,
-      chosenHotel,
-      chosenRestaurant,
       itineraryDays: validatedItinerary.days,
       itinerary,
       destinationImage,
       budgetBreakdown: {
-        roomsRequired,
-        hotelCost,
-        foodCost,
         activityBudget,
         computedActivityCost,
-        estimatedCommitted: committedCost,
-        totalTripCost,
         remainingBudget,
         total: numBudget,
-        status: isOverBudget ? 'over_budget' : 'within_budget'
+        status: 'activity_estimate_only'
       },
       meta: {
         latencyMs,
         venueSource: hotels[0]?.source || 'none'
       }
     });
+
   } catch (error) {
     console.error('SEARCH ERROR:', error);
-    return res.status(500).json({ message: 'Failed to search trip' });
+
+    return res.status(error.statusCode || 500).json({
+      message: error.statusCode === 400
+        ? error.message
+        : 'Failed to search trip'
+    });
   }
 };
 
+
+// SaveTrip
 exports.saveTrip = async (req, res) => {
   try {
-    const { destination, days, budget, people, hotels, restaurants, itinerary } = req.body;
+    const {
+      destination,
+      days,
+      budget,
+      people,
+      hotels,
+      restaurants,
+      itinerary,
+      searchedAt
+    } = req.body;
+
+
+    const tripSearchDate = searchedAt
+      ? new Date(searchedAt)
+      : new Date();
+
+    // Sanitize the customer's selected hotel and restaurants.
+    const selectedHotels = sanitizePlaces(
+      Array.isArray(hotels) ? hotels : []
+    );
+
+    const selectedRestaurants = sanitizePlaces(
+      Array.isArray(restaurants) ? restaurants : []
+    );
+
+    // Require exactly one hotel and at least one restaurant.
+    if (
+      selectedHotels.length !== 1 ||
+      selectedRestaurants.length === 0
+    ) {
+      return res.status(400).json({
+        message: 'Please select one hotel and at least one restaurant.'
+      });
+    }
+
+    // Create a consistent identity for selected places.
+    const getSelectionIdentity = (places) =>
+      places
+        .map((place) =>
+          `${String(place.name || '').trim().toLowerCase()}|${String(place.address || '').trim().toLowerCase()}`
+        )
+        .sort();
+
+    // Find trips with the same basic itinerary details.
+    const existingTrips = await Trip.find({
+      userId: req.userId,
+      destination,
+      days,
+      budget,
+      people,
+      itinerary
+    });
+
+    // Compare the actual customer selections too.
+    const selectedHotelIdentity = JSON.stringify(
+      getSelectionIdentity(selectedHotels)
+    );
+
+    const selectedRestaurantIdentity = JSON.stringify(
+      getSelectionIdentity(selectedRestaurants)
+    );
+
+    const existingTrip = existingTrips.find((trip) => {
+      const existingHotelIdentity = JSON.stringify(
+        getSelectionIdentity(sanitizePlaces(trip.hotels))
+      );
+
+      const existingRestaurantIdentity = JSON.stringify(
+        getSelectionIdentity(sanitizePlaces(trip.restaurants))
+      );
+
+      return (
+        existingHotelIdentity === selectedHotelIdentity &&
+        existingRestaurantIdentity === selectedRestaurantIdentity
+      );
+    });
+
+    if (existingTrip) {
+      return res.status(200).json({
+        message: 'This trip is already saved!',
+        alreadySaved: true,
+        trip: {
+          ...existingTrip.toObject(),
+          hotels: sanitizePlaces(existingTrip.hotels),
+          restaurants: sanitizePlaces(existingTrip.restaurants)
+        }
+      });
+    }
+
+    // Save only the customer's selected places.
     const trip = await Trip.create({
       userId: req.userId,
       destination,
       days,
       budget,
       people,
-      hotels: sanitizePlaces(hotels),
-      restaurants: sanitizePlaces(restaurants),
-      itinerary
+      hotels: selectedHotels,
+      restaurants: selectedRestaurants,
+      itinerary,
+      searchedAt: tripSearchDate
     });
+
     return res.status(201).json({
       message: 'Trip saved successfully',
-      trip: { ...trip.toObject(), hotels: sanitizePlaces(trip.hotels), restaurants: sanitizePlaces(trip.restaurants) }
+      alreadySaved: false,
+      trip: {
+        ...trip.toObject(),
+        hotels: sanitizePlaces(trip.hotels),
+        restaurants: sanitizePlaces(trip.restaurants)
+      }
     });
+
   } catch (error) {
     console.error('SAVE TRIP ERROR:', error);
-    return res.status(500).json({ message: 'Failed to save trip' });
+
+    return res.status(500).json({
+      message: 'Failed to save trip'
+    });
   }
 };
 
+// getSaved Trips
 exports.getSavedTrips = async (req, res) => {
   try {
     const rawTrips = await Trip.find({ userId: req.userId }).sort({ createdAt: -1 }).lean();

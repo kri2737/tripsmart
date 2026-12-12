@@ -31,10 +31,14 @@ const tripSchema = new mongoose.Schema({
     type: Array,
     default: []
   },
-  itinerary: {
-    type: String,
-    default: ''
-  }
+   itinerary: {
+     type: String,
+     default: ''
+   },
+   searchedAt: {
+     type: Date,
+     default: Date.now
+   }
 }, { timestamps: true });
 
 module.exports = mongoose.model('Trip', tripSchema);

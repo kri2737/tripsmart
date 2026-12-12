@@ -1,50 +1,59 @@
 document.getElementById('logoutButton').addEventListener('click', function () {
-  localStorage.removeItem('token');
-  window.location.href = 'login.html';
+  window.api.logout();
 });
 
 let allTrips = [];
 
-async function loadSavedTrips() {
-  const token = localStorage.getItem('token');
-  if (!token) {
-    window.location.href = 'login.html';
-    return;
+function formatSearchDate(dateValue) {
+  if (!dateValue) return 'Search date unavailable';
+
+  const date = new Date(dateValue);
+
+  if (Number.isNaN(date.getTime())) {
+    return 'Search date unavailable';
   }
 
+  return date.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+}
+
+async function loadSavedTrips() {
+  const messageEl = document.getElementById('message');
+  messageEl.textContent = '';
+
   try {
-    const response = await fetch(`${window.API_BASE_URL}/api/trips/saved`, {
-      method: 'GET',
-      headers: {
-        'Authorization': 'Bearer ' + token
-      }
-    });
+    const data = await window.api.fetch('/api/trips/saved');
+    allTrips = data.trips || [];
 
-    const data = await response.json();
-
-    if (response.ok) {
-      allTrips = data.trips || [];
-
-      if (allTrips.length === 0) {
-        document.getElementById('tripsList').innerHTML = '<p>No saved trips yet.</p>';
-        return;
-      }
-
-      const tripsHTML = allTrips.map((trip) => `
-        <div class="tripCard" data-id="${window.escapeHTML(trip._id)}">
-          <h3>${window.escapeHTML(trip.destination)}</h3>
-          <p>${window.escapeHTML(trip.days)} days • ₹${window.escapeHTML(trip.budget)} • ${window.escapeHTML(trip.people)} people</p>
-          <div class="tripDetails" style="display:none;"></div>
-        </div>
-      `).join('');
-
-      document.getElementById('tripsList').innerHTML = tripsHTML;
-      addCardClickListeners();
-    } else {
-      document.getElementById('message').textContent = data.message || 'Failed to load trips';
+    if (allTrips.length === 0) {
+      document.getElementById('tripsList').textContent = 'No saved trips yet.';
+      return;
     }
+
+    const tripsHTML = allTrips.map((trip) => `
+      <div class="tripCard" data-id="${window.escapeHTML(trip._id)}">
+       <div class="tripHeader">
+         <h3>${window.escapeHTML(trip.destination)}</h3>
+         <span class="tripDate">
+           ${window.escapeHTML(formatSearchDate(trip.searchedAt || trip.createdAt))}
+         </span>
+       </div>
+
+       <p>${window.escapeHTML(trip.days)} days • ₹${window.escapeHTML(trip.budget)} • ${window.escapeHTML(trip.people)} people</p>
+        <div class="tripDetails" style="display:none;"></div>
+      </div>
+    `).join('');
+
+    document.getElementById('tripsList').innerHTML = tripsHTML;
+    addCardClickListeners();
   } catch (error) {
-    document.getElementById('message').textContent = 'Something went wrong';
+    messageEl.textContent = error.message;
   }
 }
 
@@ -65,9 +74,9 @@ function addCardClickListeners() {
           .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
 
         detailsDiv.innerHTML = `
-          <h4>Hotels</h4>
+          <h4>Selected Hotel</h4>
           <p>${hotelNames}</p>
-          <h4>Restaurants</h4>
+          <h4>Selected Restaurants</h4>
           <p>${restaurantNames}</p>
           <h4>Itinerary</h4>
           <div>${formattedItinerary}</div>
@@ -82,29 +91,19 @@ function addCardClickListeners() {
 }
 
 document.getElementById('tripsList').addEventListener('click', async function (e) {
-  if (e.target.classList.contains('deleteButton')) {
-    e.stopPropagation();
-    const tripId = e.target.getAttribute('data-id');
-    const token = localStorage.getItem('token');
+  if (!e.target.classList.contains('deleteButton')) return;
 
-    try {
-      const response = await fetch(`${window.API_BASE_URL}/api/trips/${encodeURIComponent(tripId)}`, {
-        method: 'DELETE',
-        headers: {
-          'Authorization': 'Bearer ' + token
-        }
-      });
+  e.stopPropagation();
+  const button = e.target;
+  const tripId = button.getAttribute('data-id');
+  button.disabled = true;
 
-      const data = await response.json();
-
-      if (response.ok) {
-        loadSavedTrips();
-      } else {
-        document.getElementById('message').textContent = data.message || 'Delete failed';
-      }
-    } catch (error) {
-      document.getElementById('message').textContent = 'Something went wrong';
-    }
+  try {
+    await window.api.fetch(`/api/trips/${encodeURIComponent(tripId)}`, { method: 'DELETE' });
+    loadSavedTrips();
+  } catch (error) {
+    document.getElementById('message').textContent = error.message;
+    button.disabled = false;
   }
 });
 
